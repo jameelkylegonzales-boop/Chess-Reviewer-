@@ -56,30 +56,24 @@ class CaptureService : Service() {
     private var screenH = 0
     private var started = false
 
-    // reads screens that FLAG_SECURE turns black for the ordinary capture path
     private lateinit var secure: SecureCapture
     private var secureMode = false
     private var lastSecureTry = 0L
     private val SECURE_POLL_MS = 500L
 
-    // settings shared between the UI thread and capture actions
-    @Volatile private var boardRect: IntArray? = null   // left, top, size (screen pixels)
+    @Volatile private var boardRect: IntArray? = null
     @Volatile private var templates: Templates? = null
     @Volatile private var whiteAtBottom = true
     @Volatile private var busy = false
 
-    // Stockfish strength presets the Elo button cycles through (null = full strength);
-    // the low steps sit under UCI_Elo's floor and are played through Skill Level instead
     private val eloSteps = listOf<Int?>(null, 2500, 2000, 1600, 1320, 1100, 900, 700)
     private var eloIdx = 0
 
-    // cached frame and last confirmed board state
     private var lastFrame: Bitmap? = null
     private var stablePos: CharArray? = null
     private var stableKey: String? = null
     private var lastLearnTry = 0L
 
-    // overlay views
     private var arrowView: ArrowOverlayView? = null
     private var panel: View? = null
     private var statusView: TextView? = null
@@ -99,7 +93,6 @@ class CaptureService : Service() {
             val p = s.split(",").mapNotNull { it.toIntOrNull() }
             if (p.size == 3) boardRect = intArrayOf(p[0], p[1], p[2])
         }
-        // resume the strength the user last picked; the engine applies it on its first start
         eloIdx = eloSteps.indexOfFirst { it == EngineSettings.elo(this) }.coerceAtLeast(0)
         engine.setElo(EngineSettings.elo(this))
     }
@@ -213,10 +206,7 @@ class CaptureService : Service() {
         )
     }
 
-    // ------------------------------------------------------------------ manual tap-to-capture actions
-
     private fun onCaptureTapped() {
-        // Clear old arrow immediately on tap so stale arrows never linger
         clearArrow()
         if (busy) return
         busy = true
@@ -296,7 +286,6 @@ class CaptureService : Service() {
         return rect
     }
 
-    /** full-resolution pixels of the board area */
     private fun cropBoard(frame: Bitmap, rect: IntArray): IntArray? {
         val s = rect[2]
         if (s < Vision.B / 2) return null
@@ -306,7 +295,6 @@ class CaptureService : Service() {
         return px
     }
 
-    /** 32 pieces, all on ranks 1, 2, 7, 8 */
     private fun startLike(p: CharArray): Boolean {
         var n = 0
         for (i in 0 until 64) if (p[i] != '.') n++
@@ -315,7 +303,6 @@ class CaptureService : Service() {
         return true
     }
 
-    /** debug: write what the app sees to Pictures/ChessReviewer so the user can share it */
     private fun saveFrame(frame: Bitmap) {
         var src = frame
         var borrowed = false
@@ -334,13 +321,16 @@ class CaptureService : Service() {
             v.put(MediaStore.Images.Media.MIME_TYPE, "image/png")
             if (Build.VERSION.SDK_INT >= 29) v.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/ChessReviewer")
             val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v)
-            if (uri == null) { setStatus("Couldn't save the picture."); return }
+            if (uri == null) {
+                setStatus("Couldn't save the picture.")
+                return
+            }
             val w = minOf(screenW, src.width)
             val h = minOf(screenH, src.height)
             val crop = Bitmap.createBitmap(src, 0, 0, w, h)
             contentResolver.openOutputStream(uri)?.use { out -> crop.compress(Bitmap.CompressFormat.PNG, 100, out) }
             crop.recycle()
-            setStatus("Saved a picture of what I see to Pictures/ChessReviewer (open Photos / Gallery). Send it to me.")
+            setStatus("Saved a picture of what I see to Pictures/ChessReviewer.")
         } catch (e: Exception) {
             setStatus("Couldn't save the picture: " + e.message)
         } finally {
@@ -348,7 +338,6 @@ class CaptureService : Service() {
         }
     }
 
-    /** secure screens show up as (almost) pure black in a screen capture */
     private fun looksBlocked(frame: Bitmap): Boolean {
         val w = minOf(screenW, frame.width)
         val h = minOf(screenH, frame.height)
@@ -369,7 +358,6 @@ class CaptureService : Service() {
         return n > 0 && dark * 100 / n >= 85
     }
 
-    /** whatever MediaProjection last handed us, as a bitmap, or null when nothing arrived */
     private fun takeProjectionFrame(): Bitmap? {
         val img = try { reader?.acquireLatestImage() } catch (_: Exception) { null } ?: return null
         try {
@@ -401,7 +389,7 @@ class CaptureService : Service() {
             }
             proj.recycle()
             if (secure.mode == SecureCapture.Mode.UNKNOWN) {
-                setStatus("This screen blocks capture. Checking root, then Shizuku, so I can read it anyway…")
+                setStatus("This screen blocks capture. Checking root, then Shizuku…")
             }
             val shot = secureShot()
             if (shot != null) {
@@ -425,7 +413,6 @@ class CaptureService : Service() {
         return lastFrame
     }
 
-    /** Root or Shizuku screenshot of the display, throttled to one per SECURE_POLL_MS. */
     private fun secureShot(): Bitmap? {
         val now = SystemClock.uptimeMillis()
         if (now - lastSecureTry < SECURE_POLL_MS) return null
@@ -443,16 +430,14 @@ class CaptureService : Service() {
         setStatus(
             when (secure.mode) {
                 SecureCapture.Mode.ROOT ->
-                    "This screen blocks capture and even root saw only black (DRM video does that). Open a screen that allows capture, or type the position into the app."
+                    "This screen blocks capture and even root saw only black."
                 SecureCapture.Mode.SHIZUKU ->
-                    "This screen blocks capture and even Shizuku saw only black (DRM video does that). Open a screen that allows capture, or type the position into the app."
+                    "This screen blocks capture and even Shizuku saw only black."
                 SecureCapture.Mode.NONE ->
                     "This screen blocks screen capture (FLAG_SECURE) and neither root nor Shizuku could read it" +
-                        (if (detail.isBlank()) "" else " (" + detail + ")") +
-                        ". Start Shizuku, grant this app access, and reopen Chess Reviewer so it can reach Shizuku; " +
-                        "or type the position into the Chess Reviewer app instead."
+                        (if (detail.isBlank()) "" else " ($detail)") + "."
                 else ->
-                    "This screen blocks capture. Looking for root, then Shizuku, so I can read it anyway…"
+                    "This screen blocks capture. Checking root, then Shizuku…"
             }
         )
     }
@@ -497,4 +482,297 @@ class CaptureService : Service() {
             return
         }
 
-        val small = Vision.down
+        val small = Vision.downscale(px, rect[2])
+        var tpl = templates
+        if (tpl == null) {
+            val res = Vision.learn(small)
+            if (res.templates != null) {
+                tpl = res.templates
+                templates = tpl
+                whiteAtBottom = res.whiteBottom
+                prefs.edit()
+                    .putString("tpl", tpl.serialize())
+                    .putBoolean("whiteBottom", res.whiteBottom)
+                    .apply()
+            } else {
+                setStatus(res.error ?: "Open a game with the pieces in the START position, then tap Capture.")
+                return
+            }
+        }
+
+        var obs = Vision.readPosition(small, tpl, whiteAtBottom)
+        val tNow = SystemClock.uptimeMillis()
+        if ((obs == null || (Chess.placement(obs) != Chess.START && startLike(obs))) && tNow - lastLearnTry > 1200) {
+            lastLearnTry = tNow
+            val res = Vision.learn(small)
+            if (res.templates != null) {
+                tpl = res.templates
+                templates = tpl
+                whiteAtBottom = res.whiteBottom
+                prefs.edit()
+                    .putString("tpl", tpl.serialize())
+                    .putBoolean("whiteBottom", res.whiteBottom)
+                    .apply()
+                obs = Vision.readPosition(small, tpl, whiteAtBottom)
+            }
+        }
+
+        if (obs != null && Chess.placement(obs) != Chess.START && startLike(obs)) {
+            val alt = Vision.readPosition(small, tpl, !whiteAtBottom)
+            if (alt != null && Chess.placement(alt) == Chess.START) {
+                whiteAtBottom = !whiteAtBottom
+                prefs.edit().putBoolean("whiteBottom", whiteAtBottom).apply()
+                obs = alt
+            }
+        }
+
+        if (obs == null) {
+            setStatus("Can't read the board (" + Vision.lastProblem + "). Tap Refresh or drag this panel off the board.")
+            return
+        }
+
+        val key = Chess.placement(obs)
+        if (key != stableKey) {
+            tracker.update(obs, whiteAtBottom)
+            stableKey = key
+            stablePos = obs
+        } else if (stablePos == null) {
+            stablePos = obs
+        }
+
+        handler.post { updateTurnButtonColor() }
+        analyzeCurrentPosition(stablePos ?: obs)
+    }
+
+    private fun cycleElo() {
+        eloIdx = (eloIdx + 1) % eloSteps.size
+        val v = eloSteps[eloIdx]
+        Thread { engine.setElo(v) }.start()
+        setStatus("Stockfish strength: " + EngineSettings.label(v) + ". Tap Elo again to change it.")
+        val pos = stablePos
+        if (pos != null && !busy) {
+            busy = true
+            scope.launch {
+                try {
+                    analyzeCurrentPosition(pos)
+                } finally {
+                    busy = false
+                }
+            }
+        }
+    }
+
+    private fun analyzeCurrentPosition(pos: CharArray) {
+        if (!engine.available()) {
+            clearArrow()
+            setStatus("Stockfish isn't inside this APK (libstockfish.so missing).")
+            return
+        }
+        setStatus("Thinking…")
+        val r = engine.analyze(tracker.fen(pos))
+        if (r == null) {
+            clearArrow()
+            setStatus("The engine didn't answer. Try the Turn button.")
+            return
+        }
+
+        val evalText = formatEval(r, tracker.blackToMove)
+        brain.recordCapture(
+            placement = Chess.placement(pos),
+            blackToMove = tracker.blackToMove,
+            bestMove = r.best,
+            evalSummary = evalText
+        )
+
+        updateArrow(r.best)
+        handler.post { updateTurnButtonColor() }
+        setStatus("${describe(r, pos)}\n${brain.latestSummary()}")
+    }
+
+    private fun formatEval(r: EngineResult, black: Boolean): String {
+        val mate = r.mate
+        val cp = r.cp
+        return if (mate != null) {
+            val m = if (black) -mate else mate
+            if (m > 0) "White mates in $m" else "Black mates in ${-m}"
+        } else if (cp != null) {
+            val v = (if (black) -cp else cp) / 100.0
+            String.format(Locale.US, "%+.2f", v)
+        } else "?"
+    }
+
+    private fun describe(r: EngineResult, pos: CharArray): String {
+        val black = tracker.blackToMove
+        val side = if (black) "Black" else "White"
+        val b = r.best
+        if (b.length < 4 || b == "(none)") return "$side to move: no legal moves (game over?)"
+        val from = (b[1] - '1') * 8 + (b[0] - 'a')
+        val to = (b[3] - '1') * 8 + (b[2] - 'a')
+        if (from !in 0..63 || to !in 0..63) return "$side to move\nBest: $b"
+        val names = mapOf('p' to "Pawn", 'n' to "Knight", 'b' to "Bishop", 'r' to "Rook", 'q' to "Queen", 'k' to "King")
+        val piece = pos[from].lowercaseChar()
+        var move =
+            if (piece == 'k' && abs(to % 8 - from % 8) == 2) {
+                if (to % 8 > from % 8) "Castle kingside" else "Castle queenside"
+            } else {
+                (names[piece] ?: "Piece") + " " + b.substring(0, 2) + " → " + b.substring(2, 4)
+            }
+        if (pos[to] != '.') move += " (capture)"
+        if (b.length > 4) move += " =" + b[4].uppercaseChar()
+
+        return "$side to move\nBest: $move  ($b)\nEval (White): ${formatEval(r, black)}"
+    }
+
+    private fun setStatus(text: String) {
+        handler.post { statusView?.text = text }
+    }
+
+    private fun overlayParams(w: Int, h: Int): WindowManager.LayoutParams {
+        val lp = WindowManager.LayoutParams(
+            w, h,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+        lp.gravity = Gravity.TOP or Gravity.START
+        return lp
+    }
+
+    private fun makeDraggable(v: View, lp: WindowManager.LayoutParams) {
+        var sx = 0f
+        var sy = 0f
+        var ox = 0
+        var oy = 0
+        v.setOnTouchListener { _, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    sx = e.rawX
+                    sy = e.rawY
+                    ox = lp.x
+                    oy = lp.y
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    lp.x = ox + (e.rawX - sx).toInt()
+                    lp.y = oy + (e.rawY - sy).toInt()
+                    wm.updateViewLayout(v, lp)
+                }
+            }
+            true
+        }
+    }
+
+    private fun buildPanel() {
+        val d = resources.displayMetrics.density
+        val pad = (8 * d).toInt()
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setBackgroundColor(0xE6111111.toInt())
+        root.setPadding(pad, pad, pad, pad)
+
+        val status = TextView(this)
+        status.setTextColor(Color.WHITE)
+        status.textSize = 13.5f
+        status.text = "Open your chess game so the whole board is visible, then tap Capture."
+        statusView = status
+        root.addView(status)
+
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(0, (6 * d).toInt(), 0, 0)
+
+        val refreshBtn = Button(this).apply {
+            text = "Refresh"
+            textSize = 10.5f
+            isAllCaps = false
+            setPadding(2, 0, 2, 0)
+            setOnClickListener { onRefreshTapped() }
+        }
+        row.addView(refreshBtn, LinearLayout.LayoutParams(0, (42 * d).toInt(), 0.9f).apply {
+            rightMargin = (4 * d).toInt()
+        })
+
+        val capBtn = Button(this).apply {
+            textSize = 11.5f
+            isAllCaps = false
+            setPadding(4, 0, 4, 0)
+            setOnClickListener { onCaptureTapped() }
+        }
+        captureButton = capBtn
+        row.addView(capBtn, LinearLayout.LayoutParams(0, (52 * d).toInt(), 1.35f).apply {
+            leftMargin = (2 * d).toInt()
+            rightMargin = (4 * d).toInt()
+        })
+
+        val clearBtn = Button(this).apply {
+            text = "Clear"
+            textSize = 10.5f
+            isAllCaps = false
+            setPadding(2, 0, 2, 0)
+            setOnClickListener { onClearHistoryTapped() }
+        }
+        row.addView(clearBtn, LinearLayout.LayoutParams(0, (42 * d).toInt(), 0.85f).apply {
+            rightMargin = (4 * d).toInt()
+        })
+
+        val stopBtn = Button(this).apply {
+            text = "Stop"
+            textSize = 10f
+            isAllCaps = false
+            setPadding(2, 0, 2, 0)
+            setOnClickListener { stopSelf() }
+        }
+        row.addView(stopBtn, LinearLayout.LayoutParams(0, (42 * d).toInt(), 0.72f))
+
+        root.addView(row)
+
+        val subRow = LinearLayout(this)
+        subRow.orientation = LinearLayout.HORIZONTAL
+        subRow.setPadding(0, (4 * d).toInt(), 0, 0)
+        fun addSubButton(label: String, action: () -> Unit) {
+            val b = Button(this)
+            b.text = label
+            b.textSize = 10.5f
+            b.isAllCaps = false
+            b.setPadding(2, 0, 2, 0)
+            b.setOnClickListener { action() }
+            subRow.addView(b, LinearLayout.LayoutParams(0, (36 * d).toInt(), 1f).apply {
+                rightMargin = (3 * d).toInt()
+            })
+        }
+        addSubButton("Turn") { onToggleTurnTapped() }
+        addSubButton("Elo") { cycleElo() }
+        addSubButton("Save") { saveCurrentFrame() }
+        root.addView(subRow)
+
+        if (EngineSettings.elo(this) != null) {
+            setStatus("Stockfish strength: " + EngineSettings.label(EngineSettings.elo(this)))
+        }
+
+        val w = (screenW * 0.96f).toInt()
+        val lp = overlayParams(w, WindowManager.LayoutParams.WRAP_CONTENT)
+        lp.x = (screenW - w) / 2
+        lp.y = (screenH - 250 * d).toInt()
+        makeDraggable(root, lp)
+        wm.addView(root, lp)
+        panel = root
+
+        if (templates != null) {
+            setStatus("Piece set already learned. Open a game and tap Capture.")
+        }
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        try { arrowView?.let { wm.removeView(it) } } catch (_: Exception) { }
+        try { panel?.let { wm.removeView(it) } } catch (_: Exception) { }
+        try { vdisplay?.release() } catch (_: Exception) { }
+        try { projection?.stop() } catch (_: Exception) { }
+        try { reader?.close() } catch (_: Exception) { }
+        engine.stop()
+        lastFrame?.recycle()
+        super.onDestroy()
+    }
+}
