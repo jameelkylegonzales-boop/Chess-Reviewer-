@@ -31,6 +31,7 @@ class MainActivity : Activity() {
     private var engine: StockfishEngine? = null
     private lateinit var shizuku: ShizukuCapture
     private var shizukuOut: TextView? = null
+    private var shizukuButtonsBox: LinearLayout? = null
 
     private var overlaySetupBox: LinearLayout? = null
     private var scrollView: ScrollView? = null
@@ -105,8 +106,8 @@ class MainActivity : Activity() {
             setTextColor(subTextColor)
             text = "One-time setup:\n" +
                 "1. Tap 'Allow overlay' and turn it on.\n" +
-                "2. Tap 'Start' to launch the floating menu and open Chess.com.\n" +
-                "3. Tap the center Capture button whenever you want a move arrow."
+                "2. Tap 'Start' to launch the floating dock, then switch to your Chess app.\n" +
+                "3. Pick your color (White or Black) and tap Capture whenever you want a move arrow."
         }
         setupBox.addView(tutorialText)
 
@@ -154,17 +155,22 @@ class MainActivity : Activity() {
         this.shizukuOut = shizukuOut
         col.addView(shizukuOut)
 
+        val shizukuBtns = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        shizukuButtonsBox = shizukuBtns
+
         val grantBtn = Button(this).apply {
             text = "Grant Shizuku access"
             setOnClickListener { requestShizukuPermission() }
         }
-        col.addView(grantBtn)
+        shizukuBtns.addView(grantBtn)
 
         val openBtn = Button(this).apply {
             text = "Open Shizuku"
             setOnClickListener { openShizuku() }
         }
-        col.addView(openBtn)
+        shizukuBtns.addView(openBtn)
 
         val checkBtn = Button(this).apply {
             text = "Check screen access"
@@ -188,7 +194,8 @@ class MainActivity : Activity() {
                 }.start()
             }
         }
-        col.addView(checkBtn)
+        shizukuBtns.addView(checkBtn)
+        col.addView(shizukuBtns)
 
         val strengthLabel = TextView(this).apply {
             textSize = 16f
@@ -345,10 +352,22 @@ class MainActivity : Activity() {
 
     private fun refreshShizuku() {
         val out = shizukuOut ?: return
-        out.text = try {
-            shizuku.report()
-        } catch (e: Throwable) {
-            "Shizuku: " + (e.message ?: e.javaClass.simpleName)
+        val active = try {
+            shizuku.isRunning() && shizuku.hasPermission()
+        } catch (_: Throwable) {
+            false
+        }
+        if (active) {
+            out.text = "Shizuku is active"
+            out.setTextColor(Color.rgb(46, 204, 113))
+            shizukuButtonsBox?.visibility = View.GONE
+        } else {
+            shizukuButtonsBox?.visibility = View.VISIBLE
+            out.text = try {
+                shizuku.report()
+            } catch (e: Throwable) {
+                "Shizuku: " + (e.message ?: e.javaClass.simpleName)
+            }
         }
     }
 
@@ -360,7 +379,7 @@ class MainActivity : Activity() {
                 return
             }
             if (shizuku.hasPermission()) {
-                out.text = shizuku.report()
+                refreshShizuku()
                 return
             }
             out.text = "Asking Shizuku for access…"
@@ -460,7 +479,7 @@ class MainActivity : Activity() {
                 .putExtra("code", resultCode)
                 .putExtra("data", data)
             startForegroundService(i)
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.chess.com")))
+            moveTaskToBack(true)
         }
     }
 
