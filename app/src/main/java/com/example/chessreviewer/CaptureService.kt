@@ -27,9 +27,13 @@ import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.Spinner
 import android.widget.TextView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -64,10 +68,8 @@ class CaptureService : Service() {
     @Volatile private var boardRect: IntArray? = null
     @Volatile private var templates: Templates? = null
     @Volatile private var whiteAtBottom = true
+    @Volatile private var selectedBlackSide = false
     @Volatile private var busy = false
-
-    private val eloSteps = listOf<Int?>(null, 2500, 2000, 1600, 1320, 1100, 900, 700)
-    private var eloIdx = 0
 
     private var lastFrame: Bitmap? = null
     private var stablePos: CharArray? = null
@@ -88,12 +90,13 @@ class CaptureService : Service() {
         engine = StockfishEngine(this)
         secure = SecureCapture(this, cacheDir)
         whiteAtBottom = prefs.getBoolean("whiteBottom", true)
+        selectedBlackSide = prefs.getBoolean("selectedBlackSide", false)
+        tracker.blackToMove = selectedBlackSide
         prefs.getString("tpl", null)?.let { templates = Templates.parse(it) }
         prefs.getString("rect", null)?.let { s ->
             val p = s.split(",").mapNotNull { it.toIntOrNull() }
             if (p.size == 3) boardRect = intArrayOf(p[0], p[1], p[2])
         }
-        eloIdx = eloSteps.indexOfFirst { it == EngineSettings.elo(this) }.coerceAtLeast(0)
         engine.setElo(EngineSettings.elo(this))
     }
 
@@ -155,7 +158,7 @@ class CaptureService : Service() {
 
     private fun updateTurnButtonColor() {
         val btn = captureButton ?: return
-        val blackTurn = tracker.blackToMove
+        val blackTurn = selectedBlackSide
         val bg = GradientDrawable().apply {
             cornerRadius = 18f * resources.displayMetrics.density
             setColor(if (blackTurn) Color.rgb(28, 30, 36) else Color.rgb(245, 247, 250))
@@ -166,7 +169,7 @@ class CaptureService : Service() {
         }
         btn.background = bg
         btn.setTextColor(if (blackTurn) Color.WHITE else Color.BLACK)
-        btn.text = if (blackTurn) "Capture\n(Black)" else "Capture\n(White)"
+        btn.text = if (blackTurn) "Capture (Black)" else "Capture (White)"
     }
 
     private fun startAsForeground() {
@@ -206,11 +209,14 @@ class CaptureService : Service() {
         )
     }
 
+    // ------------------------------------------------------------------ dock actions
+
     private fun onCaptureTapped() {
         clearArrow()
         if (busy) return
         busy = true
-        setStatus("Capturing board…")
+        tracker.blackToMove = selectedBlackSide
+        setStatus("Capturing for ${if (selectedBlackSide) "Black" else "White"}…")
         scope.launch {
             try {
                 performCaptureAndAnalyze(forceRedetect = false)
@@ -222,16 +228,29 @@ class CaptureService : Service() {
         }
     }
 
-    private fun onRefreshTapped() {
+    /**
+     * Fixes / re-synchronizes the app & engine (re-detects board, resets cached frame/engine)
+     * WITHOUT erasing MatchBrain history.
+     */
+    private fun onRefreshSystemTapped() {
         clearArrow()
         if (busy) return
         busy = true
-        lastLearnTry = 0L
-        stablePos = null
-        stableKey = null
-        setStatus("Refreshing board & position…")
+        setStatus("Refreshing board detection & engine (history kept)…")
         scope.launch {
             try {
+                lastLearnTry = 0L
+                stablePos = null
+                stableKey = null
+                boardRect = null
+                prefs.edit().remove("rect").apply()
+                lastFrame?.recycle()
+                lastFrame = null
+                engine.stop()
+                engine = StockfishEngine(this@CaptureService).apply {
+                    setElo(EngineSettings.elo(this@CaptureService))
+                }
+                tracker.blackToMove = selectedBlackSide
                 performCaptureAndAnalyze(forceRedetect = true)
             } catch (e: Exception) {
                 setStatus("Refresh error: " + e.message)
@@ -241,23 +260,29 @@ class CaptureService : Service() {
         }
     }
 
+    /**
+     * Clears MatchBrain history and resets current match state.
+     */
     private fun onClearHistoryTapped() {
         clearArrow()
         brain.clear()
         stablePos = null
         stableKey = null
         tracker.reset()
+        tracker.blackToMove = selectedBlackSide
         handler.post { updateTurnButtonColor() }
         setStatus("Match history cleared. Ready for a new game.")
     }
 
-    private fun onToggleTurnTapped() {
+    private fun onSideSelected(isBlack: Boolean) {
+        selectedBlackSide = isBlack
+        tracker.blackToMove = isBlack
+        prefs.edit().putBoolean("selectedBlackSide", isBlack).apply()
         clearArrow()
-        tracker.blackToMove = !tracker.blackToMove
         handler.post { updateTurnButtonColor() }
         val pos = stablePos
         if (pos == null) {
-            setStatus("Turn set to ${if (tracker.blackToMove) "Black" else "White"}. Tap Capture.")
+            setStatus("Focused on ${if (isBlack) "Black" else "White"}. Tap Capture.")
             return
         }
         if (busy) return
@@ -540,26 +565,10 @@ class CaptureService : Service() {
             stablePos = obs
         }
 
+        // Always enforce the user's selected color from the dropdown
+        tracker.blackToMove = selectedBlackSide
         handler.post { updateTurnButtonColor() }
         analyzeCurrentPosition(stablePos ?: obs)
-    }
-
-    private fun cycleElo() {
-        eloIdx = (eloIdx + 1) % eloSteps.size
-        val v = eloSteps[eloIdx]
-        Thread { engine.setElo(v) }.start()
-        setStatus("Stockfish strength: " + EngineSettings.label(v) + ". Tap Elo again to change it.")
-        val pos = stablePos
-        if (pos != null && !busy) {
-            busy = true
-            scope.launch {
-                try {
-                    analyzeCurrentPosition(pos)
-                } finally {
-                    busy = false
-                }
-            }
-        }
     }
 
     private fun analyzeCurrentPosition(pos: CharArray) {
@@ -568,18 +577,20 @@ class CaptureService : Service() {
             setStatus("Stockfish isn't inside this APK (libstockfish.so missing).")
             return
         }
-        setStatus("Thinking…")
+        tracker.blackToMove = selectedBlackSide
+        val sideLabel = if (selectedBlackSide) "Black" else "White"
+        setStatus("Thinking for $sideLabel…")
         val r = engine.analyze(tracker.fen(pos))
         if (r == null) {
             clearArrow()
-            setStatus("The engine didn't answer. Try the Turn button.")
+            setStatus("The engine didn't answer. Try Refresh.")
             return
         }
 
-        val evalText = formatEval(r, tracker.blackToMove)
+        val evalText = formatEval(r, selectedBlackSide)
         brain.recordCapture(
             placement = Chess.placement(pos),
-            blackToMove = tracker.blackToMove,
+            blackToMove = selectedBlackSide,
             bestMove = r.best,
             evalSummary = evalText
         )
@@ -602,7 +613,7 @@ class CaptureService : Service() {
     }
 
     private fun describe(r: EngineResult, pos: CharArray): String {
-        val black = tracker.blackToMove
+        val black = selectedBlackSide
         val side = if (black) "Black" else "White"
         val b = r.best
         if (b.length < 4 || b == "(none)") return "$side to move: no legal moves (game over?)"
@@ -622,6 +633,8 @@ class CaptureService : Service() {
 
         return "$side to move\nBest: $move  ($b)\nEval (White): ${formatEval(r, black)}"
     }
+
+    // ------------------------------------------------------------------ overlay UI (3 top, Capture center, 4 bottom)
 
     private fun setStatus(text: String) {
         handler.post { statusView?.text = text }
@@ -666,101 +679,151 @@ class CaptureService : Service() {
     private fun buildPanel() {
         val d = resources.displayMetrics.density
         val pad = (8 * d).toInt()
-        val root = LinearLayout(this)
-        root.orientation = LinearLayout.VERTICAL
-        root.setBackgroundColor(0xE6111111.toInt())
-        root.setPadding(pad, pad, pad, pad)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xE6111111.toInt())
+            setPadding(pad, pad, pad, pad)
+        }
 
-        val status = TextView(this)
-        status.setTextColor(Color.WHITE)
-        status.textSize = 13.5f
-        status.text = "Open your chess game so the whole board is visible, then tap Capture."
+        val status = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            text = "Pick White or Black, open your game, and tap Capture."
+        }
         statusView = status
         root.addView(status)
 
-        val row = LinearLayout(this)
-        row.orientation = LinearLayout.HORIZONTAL
-        row.gravity = Gravity.CENTER_VERTICAL
-        row.setPadding(0, (6 * d).toInt(), 0, 0)
+        // TOP ROW (3 controls): Color Dropdown | Refresh | Flip
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, (6 * d).toInt(), 0, 0)
+        }
+
+        val sideOptions = arrayOf("White", "Black")
+        val sideSpinner = Spinner(this).apply {
+            val adapter = object : ArrayAdapter<String>(
+                this@CaptureService,
+                android.R.layout.simple_spinner_item,
+                sideOptions
+            ) {
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                    val v = super.getView(position, convertView, parent) as TextView
+                    v.setTextColor(Color.WHITE)
+                    v.textSize = 11.5f
+                    v.gravity = Gravity.CENTER
+                    return v
+                }
+
+                override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View {
+                    val v = super.getDropDownView(position, convertView, parent) as TextView
+                    v.setTextColor(Color.WHITE)
+                    v.setBackgroundColor(Color.rgb(28, 30, 36))
+                    v.textSize = 13f
+                    v.setPadding(24, 20, 24, 20)
+                    return v
+                }
+            }
+            adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            this.adapter = adapter
+            setSelection(if (selectedBlackSide) 1 else 0)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    val wantBlack = position == 1
+                    if (wantBlack != selectedBlackSide) {
+                        onSideSelected(wantBlack)
+                    }
+                }
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
+            }
+        }
+        topRow.addView(sideSpinner, LinearLayout.LayoutParams(0, (40 * d).toInt(), 1f).apply {
+            rightMargin = (4 * d).toInt()
+        })
 
         val refreshBtn = Button(this).apply {
             text = "Refresh"
-            textSize = 10.5f
+            textSize = 11f
             isAllCaps = false
             setPadding(2, 0, 2, 0)
-            setOnClickListener { onRefreshTapped() }
+            setOnClickListener { onRefreshSystemTapped() }
         }
-        row.addView(refreshBtn, LinearLayout.LayoutParams(0, (42 * d).toInt(), 0.9f).apply {
+        topRow.addView(refreshBtn, LinearLayout.LayoutParams(0, (40 * d).toInt(), 1f).apply {
             rightMargin = (4 * d).toInt()
         })
 
-        val capBtn = Button(this).apply {
-            textSize = 11.5f
+        val flipBtn = Button(this).apply {
+            text = "Flip"
+            textSize = 11f
             isAllCaps = false
-            setPadding(4, 0, 4, 0)
+            setPadding(2, 0, 2, 0)
+            setOnClickListener {
+                whiteAtBottom = !whiteAtBottom
+                prefs.edit().putBoolean("whiteBottom", whiteAtBottom).apply()
+                clearArrow()
+                setStatus("Board flipped: White is at the ${if (whiteAtBottom) "bottom" else "top"}.")
+            }
+        }
+        topRow.addView(flipBtn, LinearLayout.LayoutParams(0, (40 * d).toInt(), 1f))
+        root.addView(topRow)
+
+        // MIDDLE (Center Hero Button): Capture
+        val midRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, (6 * d).toInt(), 0, (6 * d).toInt())
+        }
+        val capBtn = Button(this).apply {
+            textSize = 13f
+            isAllCaps = false
+            setPadding(8, 0, 8, 0)
             setOnClickListener { onCaptureTapped() }
         }
         captureButton = capBtn
-        row.addView(capBtn, LinearLayout.LayoutParams(0, (52 * d).toInt(), 1.35f).apply {
-            leftMargin = (2 * d).toInt()
-            rightMargin = (4 * d).toInt()
-        })
+        midRow.addView(capBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            (50 * d).toInt()
+        ))
+        root.addView(midRow)
 
-        val clearBtn = Button(this).apply {
-            text = "Clear"
-            textSize = 10.5f
-            isAllCaps = false
-            setPadding(2, 0, 2, 0)
-            setOnClickListener { onClearHistoryTapped() }
+        // BOTTOM ROW (4 controls): Clear | Save | Hide | Stop
+        val bottomRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        row.addView(clearBtn, LinearLayout.LayoutParams(0, (42 * d).toInt(), 0.85f).apply {
-            rightMargin = (4 * d).toInt()
-        })
 
-        val stopBtn = Button(this).apply {
-            text = "Stop"
-            textSize = 10f
-            isAllCaps = false
-            setPadding(2, 0, 2, 0)
-            setOnClickListener { stopSelf() }
-        }
-        row.addView(stopBtn, LinearLayout.LayoutParams(0, (42 * d).toInt(), 0.72f))
-
-        root.addView(row)
-
-        val subRow = LinearLayout(this)
-        subRow.orientation = LinearLayout.HORIZONTAL
-        subRow.setPadding(0, (4 * d).toInt(), 0, 0)
-        fun addSubButton(label: String, action: () -> Unit) {
-            val b = Button(this)
-            b.text = label
-            b.textSize = 10.5f
-            b.isAllCaps = false
-            b.setPadding(2, 0, 2, 0)
-            b.setOnClickListener { action() }
-            subRow.addView(b, LinearLayout.LayoutParams(0, (36 * d).toInt(), 1f).apply {
-                rightMargin = (3 * d).toInt()
+        fun addBottomBtn(label: String, weight: Float = 1f, rightGap: Int = 4, onClick: () -> Unit) {
+            val b = Button(this).apply {
+                text = label
+                textSize = 10.5f
+                isAllCaps = false
+                setPadding(2, 0, 2, 0)
+                setOnClickListener { onClick() }
+            }
+            bottomRow.addView(b, LinearLayout.LayoutParams(0, (38 * d).toInt(), weight).apply {
+                if (rightGap > 0) rightMargin = (rightGap * d).toInt()
             })
         }
-        addSubButton("Turn") { onToggleTurnTapped() }
-        addSubButton("Elo") { cycleElo() }
-        addSubButton("Save") { saveCurrentFrame() }
-        root.addView(subRow)
 
-        if (EngineSettings.elo(this) != null) {
-            setStatus("Stockfish strength: " + EngineSettings.label(EngineSettings.elo(this)))
+        addBottomBtn("Clear") { onClearHistoryTapped() }
+        addBottomBtn("Save") { saveCurrentFrame() }
+        addBottomBtn("Hide") {
+            clearArrow()
+            setStatus("Arrow hidden.")
         }
+        addBottomBtn("Stop", weight = 0.85f, rightGap = 0) { stopSelf() }
+        root.addView(bottomRow)
 
-        val w = (screenW * 0.96f).toInt()
+        val w = (screenW * 0.94f).toInt()
         val lp = overlayParams(w, WindowManager.LayoutParams.WRAP_CONTENT)
         lp.x = (screenW - w) / 2
-        lp.y = (screenH - 250 * d).toInt()
+        lp.y = (screenH - 270 * d).toInt()
         makeDraggable(root, lp)
         wm.addView(root, lp)
         panel = root
 
         if (templates != null) {
-            setStatus("Piece set already learned. Open a game and tap Capture.")
+            setStatus("Ready (${if (selectedBlackSide) "Black" else "White"}). Open your Chess app and tap Capture.")
         }
     }
 
