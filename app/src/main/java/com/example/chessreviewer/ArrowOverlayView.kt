@@ -18,14 +18,16 @@ import kotlin.math.sin
 
 class ArrowOverlayView(context: Context) : View(context) {
 
+    private var currentColor: Int = AppSettings.defaultArrowColor()
+
     private val shaftPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(200, 46, 204, 113)
+        color = withAlpha(currentColor, 205)
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
 
     private val headPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(225, 46, 204, 113)
+        color = withAlpha(currentColor, 235)
         style = Paint.Style.FILL
     }
 
@@ -35,8 +37,21 @@ class ArrowOverlayView(context: Context) : View(context) {
     private var uciMove: String? = null
     private var whiteAtBottom: Boolean = true
 
+    fun setArrowColor(color: Int) {
+        currentColor = color
+        shaftPaint.color = withAlpha(color, 205)
+        headPaint.color = withAlpha(color, 235)
+        postInvalidate()
+    }
+
     fun updateMove(bestMoveUci: String?, rect: IntArray?, whiteBottom: Boolean) {
-        if (bestMoveUci == null || bestMoveUci.length < 4 || bestMoveUci == "(none)" || rect == null || rect.size < 3) {
+        if (
+            bestMoveUci == null ||
+            bestMoveUci.length < 4 ||
+            bestMoveUci == "(none)" ||
+            rect == null ||
+            rect.size < 3
+        ) {
             clearArrow()
             return
         }
@@ -47,14 +62,14 @@ class ArrowOverlayView(context: Context) : View(context) {
             clearArrow()
             return
         }
-        this.boardBounds = RectF(left, top, left + size, top + size)
-        this.uciMove = bestMoveUci.trim().lowercase()
-        this.whiteAtBottom = whiteBottom
+        boardBounds = RectF(left, top, left + size, top + size)
+        uciMove = bestMoveUci.trim().lowercase()
+        whiteAtBottom = whiteBottom
         postInvalidate()
     }
 
     fun clearArrow() {
-        this.uciMove = null
+        uciMove = null
         postInvalidate()
     }
 
@@ -69,11 +84,9 @@ class ArrowOverlayView(context: Context) : View(context) {
         val end = squareToScreenCenter(move.substring(2, 4), rect, whiteAtBottom) ?: return
 
         val squareSize = rect.width() / 8f
-        val strokeWidth = squareSize * 0.18f
+        shaftPaint.strokeWidth = squareSize * 0.18f
         val headLength = squareSize * 0.42f
         val headWidth = squareSize * 0.38f
-
-        shaftPaint.strokeWidth = strokeWidth
 
         val angle = atan2((end.y - start.y).toDouble(), (end.x - start.x).toDouble())
         val shaftEndX = (end.x - (headLength * 0.75f) * cos(angle)).toFloat()
@@ -102,17 +115,21 @@ class ArrowOverlayView(context: Context) : View(context) {
         val rankChar = square[1]
         if (fileChar !in 'a'..'h' || rankChar !in '1'..'8') return null
 
-        val fileIndex = fileChar - 'a' // 0..7 ('a'..'h')
-        val rankIndex = rankChar - '1' // 0..7 ('1'..'8')
+        val fileIndex = fileChar - 'a'
+        val rankIndex = rankChar - '1'
 
         val col = if (whiteBottom) fileIndex else 7 - fileIndex
         val row = if (whiteBottom) 7 - rankIndex else rankIndex
 
         val squareSize = rect.width() / 8f
-        val centerX = rect.left + (col + 0.5f) * squareSize
-        val centerY = rect.top + (row + 0.5f) * squareSize
+        return PointF(
+            rect.left + (col + 0.5f) * squareSize,
+            rect.top + (row + 0.5f) * squareSize
+        )
+    }
 
-        return PointF(centerX, centerY)
+    private fun withAlpha(color: Int, alpha: Int): Int {
+        return Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
     }
 
     companion object {
