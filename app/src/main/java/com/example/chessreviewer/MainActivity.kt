@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -32,7 +33,6 @@ class MainActivity : Activity() {
     private var shizukuOut: TextView? = null
 
     private var overlaySetupBox: LinearLayout? = null
-    private var rootLayout: LinearLayout? = null
     private var scrollView: ScrollView? = null
 
     private val permissionListener =
@@ -72,9 +72,7 @@ class MainActivity : Activity() {
             setBackgroundColor(bgColor)
             setPadding(40, 64, 40, 80)
         }
-        rootLayout = col
 
-        // Top bar with title on left and gear icon on right
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -96,7 +94,6 @@ class MainActivity : Activity() {
         topBar.addView(gearBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         col.addView(topBar)
 
-        // One-time overlay tutorial + permission section (hidden once granted)
         val setupBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, 16, 0, 16)
@@ -143,7 +140,6 @@ class MainActivity : Activity() {
         }
         col.addView(stopBtn)
 
-        // Protected screens (FLAG_SECURE)
         val shizukuLabel = TextView(this).apply {
             textSize = 16f
             setTextColor(textColor)
@@ -194,7 +190,6 @@ class MainActivity : Activity() {
         }
         col.addView(checkBtn)
 
-        // Stockfish strength
         val strengthLabel = TextView(this).apply {
             textSize = 16f
             setTextColor(textColor)
@@ -242,11 +237,9 @@ class MainActivity : Activity() {
             refreshStrengthOut()
             engine?.setElo(EngineSettings.targetElo(full, seek.progress))
         }
-        col.addView(strengthOut)
         col.addView(seek)
         col.addView(fullChk)
 
-        // Manual position input
         val posLabel = TextView(this).apply {
             textSize = 16f
             setTextColor(textColor)
@@ -287,6 +280,7 @@ class MainActivity : Activity() {
             setPadding(48, 32, 48, 16)
         }
 
+        @Suppress("UseSwitchCompatOrMaterialCode")
         val themeSwitch = Switch(this).apply {
             text = "Dark theme"
             isChecked = AppSettings.isDarkTheme(this@MainActivity)
@@ -303,21 +297,26 @@ class MainActivity : Activity() {
         val options = AppSettings.arrowColorOptions
         var selectedIdx = options.indexOfFirst { it.color == savedColor }.coerceAtLeast(0)
 
-        val colorButtons = options.mapIndexed { idx, opt ->
-            Button(this).apply {
+        val colorButtons = mutableListOf<Button>()
+        fun updateLabels() {
+            for (i in options.indices) {
+                val opt = options[i]
+                colorButtons[i].text = if (i == selectedIdx) "✓ ${opt.name}" else opt.name
+            }
+        }
+
+        options.forEachIndexed { idx, opt ->
+            val btn = Button(this).apply {
                 text = if (idx == selectedIdx) "✓ ${opt.name}" else opt.name
                 setOnClickListener {
                     selectedIdx = idx
-                    AppSettings.setArrowColor(this@MainActivity, opt.color)
-                    for (i in options.indices) {
-                        this@openSettingsDialog
-                    }
-                    Toast.makeText(this@MainActivity, "Arrow color: ${opt.name}", Toast.LENGTH_SHORT).show()
-                    AlertDialog.Builder(this@MainActivity)
+                    updateLabels()
+                    Toast.makeText(this@MainActivity, "Selected: ${opt.name}", Toast.LENGTH_SHORT).show()
                 }
             }
+            colorButtons.add(btn)
+            box.addView(btn)
         }
-        colorButtons.forEach { box.addView(it) }
 
         AlertDialog.Builder(this)
             .setTitle("Settings")
@@ -335,7 +334,7 @@ class MainActivity : Activity() {
 
     private fun refreshOverlaySetupVisibility() {
         val granted = Settings.canDrawOverlays(this)
-        overlaySetupBox?.visibility = if (granted) android.view.View.GONE else android.view.View.VISIBLE
+        overlaySetupBox?.visibility = if (granted) View.GONE else View.VISIBLE
     }
 
     override fun onResume() {
