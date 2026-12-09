@@ -2,19 +2,23 @@ package com.example.chessreviewer
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.Gravity
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import rikka.shizuku.Shizuku
@@ -26,6 +30,10 @@ class MainActivity : Activity() {
     private var engine: StockfishEngine? = null
     private lateinit var shizuku: ShizukuCapture
     private var shizukuOut: TextView? = null
+
+    private var overlaySetupBox: LinearLayout? = null
+    private var rootLayout: LinearLayout? = null
+    private var scrollView: ScrollView? = null
 
     private val permissionListener =
         Shizuku.OnRequestPermissionResultListener { requestCode, _ ->
@@ -42,112 +50,174 @@ class MainActivity : Activity() {
         }
 
         shizuku = ShizukuCapture(applicationContext)
-        // one engine for this activity; the strength controls below configure it directly
         engine = StockfishEngine(this)
         try {
             Shizuku.addRequestPermissionResultListener(permissionListener)
-        } catch (e: Throwable) {
-            // Shizuku's service is not up; the buttons below report that.
+        } catch (_: Throwable) {
         }
 
-        val info = TextView(this)
-        info.textSize = 16f
-        info.text = "Automatic mode:\n\n" +
-            "1. Tap 'Allow overlay' and switch it on.\n" +
-            "2. Tap 'Start' and accept the screen-capture prompt.\n" +
-            "3. Open your chess game so the whole board is visible. A small panel floats at the bottom.\n" +
-            "4. With the pieces in the START position, tap 'Learn' (once per piece set).\n" +
-            "5. Play. The board is found automatically and the best move updates by itself.\n\n" +
-            "Flip = swap which side is at the bottom. Turn = swap whose turn it is. " +
-            "Save = writes a picture of what the app sees to Pictures/ChessReviewer (for debugging).\n\n" +
-            "Screens that block capture (FLAG_SECURE) come back black to a normal screen recording. " +
-            "The app reads those anyway when it can: through root if the phone is rooted, or through " +
-            "Shizuku if it is not. For Shizuku, install Shizuku, start it over wireless debugging " +
-            "(Android 11 and newer), then tap 'Grant Shizuku access' here. Protected screens are " +
-            "readable that way on Android 11 and newer; on older versions only root can read them.\n\n" +
-            "Stockfish plays at full strength by default. The Elo button on the floating panel, " +
-            "and the strength slider below, set it to a lower level instead; the choice sticks " +
-            "and both the overlay and this screen use it."
+        buildUi()
+        refreshShizuku()
+        refreshOverlaySetupVisibility()
+    }
 
-        val overlayBtn = Button(this)
-        overlayBtn.text = "Allow overlay"
-        overlayBtn.setOnClickListener {
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+    private fun buildUi() {
+        val dark = AppSettings.isDarkTheme(this)
+        val bgColor = if (dark) Color.rgb(18, 20, 24) else Color.rgb(248, 249, 251)
+        val textColor = if (dark) Color.WHITE else Color.rgb(20, 22, 26)
+        val subTextColor = if (dark) Color.rgb(190, 196, 206) else Color.rgb(75, 82, 92)
+
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(bgColor)
+            setPadding(40, 64, 40, 80)
+        }
+        rootLayout = col
+
+        // Top bar with title on left and gear icon on right
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
 
-        val startBtn = Button(this)
-        startBtn.text = "Start"
-        startBtn.setOnClickListener {
-            if (!Settings.canDrawOverlays(this)) {
-                Toast.makeText(this, "Allow 'Display over other apps' first", Toast.LENGTH_LONG).show()
-            } else {
-                val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                @Suppress("DEPRECATION")
-                startActivityForResult(mpm.createScreenCaptureIntent(), reqCapture)
+        val titleView = TextView(this).apply {
+            text = "Chess Reviewer"
+            textSize = 22f
+            setTextColor(textColor)
+        }
+        topBar.addView(titleView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        val gearBtn = Button(this).apply {
+            text = "⚙"
+            textSize = 18f
+            isAllCaps = false
+            setOnClickListener { openSettingsDialog() }
+        }
+        topBar.addView(gearBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        col.addView(topBar)
+
+        // One-time overlay tutorial + permission section (hidden once granted)
+        val setupBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 16, 0, 16)
+        }
+        overlaySetupBox = setupBox
+
+        val tutorialText = TextView(this).apply {
+            textSize = 15f
+            setTextColor(subTextColor)
+            text = "One-time setup:\n" +
+                "1. Tap 'Allow overlay' and turn it on.\n" +
+                "2. Tap 'Start' to launch the floating menu and open Chess.com.\n" +
+                "3. Tap the center Capture button whenever you want a move arrow."
+        }
+        setupBox.addView(tutorialText)
+
+        val overlayBtn = Button(this).apply {
+            text = "Allow overlay"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             }
         }
+        setupBox.addView(overlayBtn)
+        col.addView(setupBox)
 
-        val stopBtn = Button(this)
-        stopBtn.text = "Stop"
-        stopBtn.setOnClickListener { stopService(Intent(this, CaptureService::class.java)) }
-
-        // ---------------------------------------------------------------- protected screens
-
-        val shizukuLabel = TextView(this)
-        shizukuLabel.textSize = 16f
-        shizukuLabel.text = "\nProtected screens (FLAG_SECURE):"
-
-        val shizukuOut = TextView(this)
-        shizukuOut.textSize = 14f
-        this.shizukuOut = shizukuOut
-
-        val grantBtn = Button(this)
-        grantBtn.text = "Grant Shizuku access"
-        grantBtn.setOnClickListener { requestShizukuPermission() }
-
-        val openBtn = Button(this)
-        openBtn.text = "Open Shizuku"
-        openBtn.setOnClickListener { openShizuku() }
-
-        val checkBtn = Button(this)
-        checkBtn.text = "Check screen access"
-        checkBtn.setOnClickListener {
-            shizukuOut.text = "Checking root, then Shizuku…"
-            Thread {
-                val secure = SecureCapture(this, cacheDir)
-                val dm = resources.displayMetrics
-                val shot = secure.grab(dm.widthPixels, dm.heightPixels)
-                val message = if (shot == null) {
-                    "Can't read protected screens: " + secure.lastError +
-                        ".\n" + secure.describe() +
-                        "\nThey will stay black; type the position in below instead."
+        val startBtn = Button(this).apply {
+            text = "Start"
+            setOnClickListener {
+                if (!Settings.canDrawOverlays(this@MainActivity)) {
+                    refreshOverlaySetupVisibility()
+                    Toast.makeText(this@MainActivity, "Allow 'Display over other apps' first", Toast.LENGTH_LONG).show()
                 } else {
-                    val size = shot.width.toString() + "x" + shot.height
-                    shot.recycle()
-                    "Works (" + secure.describe() + ") read the screen at " + size +
-                        ". Protected screens are readable while the app is running."
+                    val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(mpm.createScreenCaptureIntent(), reqCapture)
                 }
-                runOnUiThread { shizukuOut.text = message }
-            }.start()
+            }
+        }
+        col.addView(startBtn)
+
+        val stopBtn = Button(this).apply {
+            text = "Stop"
+            setOnClickListener { stopService(Intent(this@MainActivity, CaptureService::class.java)) }
+        }
+        col.addView(stopBtn)
+
+        // Protected screens (FLAG_SECURE)
+        val shizukuLabel = TextView(this).apply {
+            textSize = 16f
+            setTextColor(textColor)
+            text = "\nProtected screens (FLAG_SECURE):"
+        }
+        col.addView(shizukuLabel)
+
+        val shizukuOut = TextView(this).apply {
+            textSize = 14f
+            setTextColor(subTextColor)
+        }
+        this.shizukuOut = shizukuOut
+        col.addView(shizukuOut)
+
+        val grantBtn = Button(this).apply {
+            text = "Grant Shizuku access"
+            setOnClickListener { requestShizukuPermission() }
+        }
+        col.addView(grantBtn)
+
+        val openBtn = Button(this).apply {
+            text = "Open Shizuku"
+            setOnClickListener { openShizuku() }
+        }
+        col.addView(openBtn)
+
+        val checkBtn = Button(this).apply {
+            text = "Check screen access"
+            setOnClickListener {
+                shizukuOut.text = "Checking root, then Shizuku…"
+                Thread {
+                    val secure = SecureCapture(this@MainActivity, cacheDir)
+                    val dm = resources.displayMetrics
+                    val shot = secure.grab(dm.widthPixels, dm.heightPixels)
+                    val message = if (shot == null) {
+                        "Can't read protected screens: " + secure.lastError +
+                            ".\n" + secure.describe() +
+                            "\nThey will stay black; type the position in below instead."
+                    } else {
+                        val size = shot.width.toString() + "x" + shot.height
+                        shot.recycle()
+                        "Works (" + secure.describe() + ") read the screen at " + size +
+                            ". Protected screens are readable while the app is running."
+                    }
+                    runOnUiThread { shizukuOut.text = message }
+                }.start()
+            }
+        }
+        col.addView(checkBtn)
+
+        // Stockfish strength
+        val strengthLabel = TextView(this).apply {
+            textSize = 16f
+            setTextColor(textColor)
+            text = "\nStockfish strength:"
+        }
+        col.addView(strengthLabel)
+
+        val strengthOut = TextView(this).apply {
+            textSize = 14f
+            setTextColor(subTextColor)
+        }
+        col.addView(strengthOut)
+
+        val seek = SeekBar(this).apply {
+            max = (EngineSettings.MAX_ELO - EngineSettings.MIN_ELO) / EngineSettings.STEP
+            progress = ((EngineSettings.elo(this@MainActivity) ?: EngineSettings.MAX_ELO) - EngineSettings.MIN_ELO) / EngineSettings.STEP
         }
 
-        // ------------------------------------------------------------- Stockfish strength
-
-        val strengthLabel = TextView(this)
-        strengthLabel.textSize = 16f
-        strengthLabel.text = "\nStockfish strength:"
-
-        val strengthOut = TextView(this)
-        strengthOut.textSize = 14f
-
-        val seek = SeekBar(this)
-        seek.max = (EngineSettings.MAX_ELO - EngineSettings.MIN_ELO) / EngineSettings.STEP
-        seek.progress =
-            ((EngineSettings.elo(this) ?: EngineSettings.MAX_ELO) - EngineSettings.MIN_ELO) / EngineSettings.STEP
-
-        val fullChk = CheckBox(this)
-        fullChk.text = "Full strength"
-        fullChk.isChecked = EngineSettings.elo(this) == null
+        val fullChk = CheckBox(this).apply {
+            text = "Full strength"
+            setTextColor(textColor)
+            isChecked = EngineSettings.elo(this@MainActivity) == null
+        }
 
         fun refreshStrengthOut() {
             val v = EngineSettings.targetElo(fullChk.isChecked, seek.progress)
@@ -160,7 +230,7 @@ class MainActivity : Activity() {
             override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (!fullChk.isChecked) refreshStrengthOut()
             }
-            override fun onStartTrackingTouch(bar: SeekBar?) { }
+            override fun onStartTrackingTouch(bar: SeekBar?) {}
             override fun onStopTrackingTouch(bar: SeekBar?) {
                 if (!fullChk.isChecked) {
                     engine?.setElo(EngineSettings.targetElo(false, seek.progress))
@@ -172,56 +242,107 @@ class MainActivity : Activity() {
             refreshStrengthOut()
             engine?.setElo(EngineSettings.targetElo(full, seek.progress))
         }
-
-        val posLabel = TextView(this)
-        posLabel.textSize = 16f
-        posLabel.text = "\nAnalyze a position by hand:"
-
-        val posInput = EditText(this)
-        posInput.hint = "Paste a FEN, or UCI moves from the start, e.g.  e2e4 e7e5 g1f3"
-        posInput.minLines = 2
-
-        val result = TextView(this)
-        result.textSize = 18f
-
-        val analyzeBtn = Button(this)
-        analyzeBtn.text = "Analyze position"
-        analyzeBtn.setOnClickListener { analyze(posInput.text.toString(), result) }
-
-        val col = LinearLayout(this)
-        col.orientation = LinearLayout.VERTICAL
-        col.setPadding(40, 80, 40, 80)
-        col.addView(info)
-        col.addView(overlayBtn)
-        col.addView(startBtn)
-        col.addView(stopBtn)
-        col.addView(shizukuLabel)
-        col.addView(shizukuOut)
-        col.addView(grantBtn)
-        col.addView(openBtn)
-        col.addView(checkBtn)
-        col.addView(strengthLabel)
         col.addView(strengthOut)
         col.addView(seek)
         col.addView(fullChk)
+
+        // Manual position input
+        val posLabel = TextView(this).apply {
+            textSize = 16f
+            setTextColor(textColor)
+            text = "\nAnalyze a position by hand:"
+        }
         col.addView(posLabel)
+
+        val posInput = EditText(this).apply {
+            hint = "Paste a FEN, or UCI moves from the start, e.g. e2e4 e7e5 g1f3"
+            setTextColor(textColor)
+            setHintTextColor(subTextColor)
+            minLines = 2
+        }
         col.addView(posInput)
+
+        val result = TextView(this).apply {
+            textSize = 18f
+            setTextColor(textColor)
+        }
+
+        val analyzeBtn = Button(this).apply {
+            text = "Analyze position"
+            setOnClickListener { analyze(posInput.text.toString(), result) }
+        }
         col.addView(analyzeBtn)
         col.addView(result)
 
-        val scroll = ScrollView(this)
+        val scroll = scrollView ?: ScrollView(this).also { scrollView = it }
+        scroll.setBackgroundColor(bgColor)
+        scroll.removeAllViews()
         scroll.addView(col)
         setContentView(scroll)
+    }
 
-        refreshShizuku()
+    private fun openSettingsDialog() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 32, 48, 16)
+        }
+
+        val themeSwitch = Switch(this).apply {
+            text = "Dark theme"
+            isChecked = AppSettings.isDarkTheme(this@MainActivity)
+        }
+        box.addView(themeSwitch)
+
+        val colorLabel = TextView(this).apply {
+            text = "\nArrow color:"
+            textSize = 15f
+        }
+        box.addView(colorLabel)
+
+        val savedColor = AppSettings.arrowColor(this)
+        val options = AppSettings.arrowColorOptions
+        var selectedIdx = options.indexOfFirst { it.color == savedColor }.coerceAtLeast(0)
+
+        val colorButtons = options.mapIndexed { idx, opt ->
+            Button(this).apply {
+                text = if (idx == selectedIdx) "✓ ${opt.name}" else opt.name
+                setOnClickListener {
+                    selectedIdx = idx
+                    AppSettings.setArrowColor(this@MainActivity, opt.color)
+                    for (i in options.indices) {
+                        this@openSettingsDialog
+                    }
+                    Toast.makeText(this@MainActivity, "Arrow color: ${opt.name}", Toast.LENGTH_SHORT).show()
+                    AlertDialog.Builder(this@MainActivity)
+                }
+            }
+        }
+        colorButtons.forEach { box.addView(it) }
+
+        AlertDialog.Builder(this)
+            .setTitle("Settings")
+            .setView(box)
+            .setPositiveButton("Apply") { _, _ ->
+                AppSettings.setDarkTheme(this, themeSwitch.isChecked)
+                AppSettings.setArrowColor(this, options[selectedIdx].color)
+                buildUi()
+                refreshShizuku()
+                refreshOverlaySetupVisibility()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun refreshOverlaySetupVisibility() {
+        val granted = Settings.canDrawOverlays(this)
+        overlaySetupBox?.visibility = if (granted) android.view.View.GONE else android.view.View.VISIBLE
     }
 
     override fun onResume() {
         super.onResume()
         refreshShizuku()
+        refreshOverlaySetupVisibility()
     }
-
-    // -------------------------------------------------------------------- Shizuku
 
     private fun refreshShizuku() {
         val out = shizukuOut ?: return
@@ -253,21 +374,20 @@ class MainActivity : Activity() {
     private fun openShizuku() {
         val launch = try {
             packageManager.getLaunchIntentForPackage(ShizukuCapture.PACKAGE_SHIZUKU)
-        } catch (e: Throwable) {
+        } catch (_: Throwable) {
             null
         }
         if (launch != null) {
             startActivity(launch)
             return
         }
-        // Not installed: the Play Store page is the quickest install path.
         val market = Intent(
             Intent.ACTION_VIEW,
             Uri.parse("market://details?id=" + ShizukuCapture.PACKAGE_SHIZUKU)
         )
         try {
             startActivity(market)
-        } catch (e: Throwable) {
+        } catch (_: Throwable) {
             startActivity(
                 Intent(
                     Intent.ACTION_VIEW,
@@ -276,8 +396,6 @@ class MainActivity : Activity() {
             )
         }
     }
-
-    // -------------------------------------------------------------------- engine
 
     private fun analyze(input: String, out: TextView) {
         val text = input.trim()
@@ -343,14 +461,14 @@ class MainActivity : Activity() {
                 .putExtra("code", resultCode)
                 .putExtra("data", data)
             startForegroundService(i)
-            moveTaskToBack(true)
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.chess.com")))
         }
     }
 
     override fun onDestroy() {
         try {
             Shizuku.removeRequestPermissionResultListener(permissionListener)
-        } catch (e: Throwable) {
+        } catch (_: Throwable) {
         }
         engine?.stop()
         super.onDestroy()
