@@ -38,7 +38,7 @@ class ArrowOverlayView(context: Context) : SurfaceView(context), SurfaceHolder.C
     @Volatile private var whiteAtBottom: Boolean = true
 
     init {
-        setZOrderOnTop(true)
+        setZOrderMediaOverlay(true)
         setSecure(true)
         holder.setFormat(PixelFormat.TRANSLUCENT)
         holder.addCallback(this)
