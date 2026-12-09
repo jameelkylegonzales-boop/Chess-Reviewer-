@@ -262,5 +262,13 @@ class CaptureService : Service() {
             val v = ContentValues()
             v.put(MediaStore.Images.Media.DISPLAY_NAME, "chess_debug_" + System.currentTimeMillis() + ".png")
             v.put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-            if (Build.
-                
+            if (Build.VERSION.SDK_INT >= 29) v.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/ChessReviewer")
+            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v)
+            if (uri == null) { setStatus("Couldn't save the picture."); return }
+            val w = minOf(screenW, src.width)
+            val h = minOf(screenH, src.height)
+            val crop = Bitmap.createBitmap(src, 0, 0, w, h)
+            contentResolver.openOutputStream(uri)?.use { out -> crop.compress(Bitmap.CompressFormat.PNG, 100, out) }
+            crop.recycle()
+            setStatus("Saved a picture of what I see to Pictures/ChessReviewer (open Photos /
+                      
