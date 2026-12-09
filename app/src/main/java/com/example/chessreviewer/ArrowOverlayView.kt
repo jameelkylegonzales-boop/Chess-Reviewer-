@@ -10,13 +10,14 @@ import android.graphics.PointF
 import android.graphics.RectF
 import android.os.Build
 import android.view.Gravity
-import android.view.View
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.WindowManager
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 
-class ArrowOverlayView(context: Context) : View(context) {
+class ArrowOverlayView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
 
     private val shaftPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(200, 46, 204, 113)
@@ -31,9 +32,17 @@ class ArrowOverlayView(context: Context) : View(context) {
 
     private val arrowHeadPath = Path()
 
-    private var boardBounds: RectF? = null
-    private var uciMove: String? = null
-    private var whiteAtBottom: Boolean = true
+    @Volatile private var surfaceReady = false
+    @Volatile private var boardBounds: RectF? = null
+    @Volatile private var uciMove: String? = null
+    @Volatile private var whiteAtBottom: Boolean = true
+
+    init {
+        setZOrderOnTop(true)
+        setSecure(true)
+        holder.setFormat(PixelFormat.TRANSLUCENT)
+        holder.addCallback(this)
+    }
 
     fun updateMove(bestMoveUci: String?, rect: IntArray?, whiteBottom: Boolean) {
         if (bestMoveUci == null || bestMoveUci.length < 4 || bestMoveUci == "(none)" || rect == null || rect.size < 3) {
@@ -47,53 +56,82 @@ class ArrowOverlayView(context: Context) : View(context) {
             clearArrow()
             return
         }
-        this.boardBounds = RectF(left, top, left + size, top + size)
-        this.uciMove = bestMoveUci.trim().lowercase()
-        this.whiteAtBottom = whiteBottom
-        postInvalidate()
+        boardBounds = RectF(left, top, left + size, top + size)
+        uciMove = bestMoveUci.trim().lowercase()
+        whiteAtBottom = whiteBottom
+        renderArrow()
     }
 
     fun clearArrow() {
-        this.uciMove = null
-        postInvalidate()
+        uciMove = null
+        renderArrow()
     }
 
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        holder.setFormat(PixelFormat.TRANSLUCENT)
+        surfaceReady = true
+        renderArrow()
+    }
 
-        val rect = boardBounds ?: return
-        val move = uciMove ?: return
-        if (move.length < 4) return
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        surfaceReady = width > 0 && height > 0
+        renderArrow()
+    }
 
-        val start = squareToScreenCenter(move.substring(0, 2), rect, whiteAtBottom) ?: return
-        val end = squareToScreenCenter(move.substring(2, 4), rect, whiteAtBottom) ?: return
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        surfaceReady = false
+    }
 
-        val squareSize = rect.width() / 8f
-        val strokeWidth = squareSize * 0.18f
-        val headLength = squareSize * 0.42f
-        val headWidth = squareSize * 0.38f
+    private fun renderArrow() {
+        if (!surfaceReady) return
+        val canvas: Canvas = try {
+            holder.lockCanvas() ?: return
+        } catch (_: Exception) {
+            return
+        }
 
-        shaftPaint.strokeWidth = strokeWidth
+        try {
+            canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
 
-        val angle = atan2((end.y - start.y).toDouble(), (end.x - start.x).toDouble())
-        val shaftEndX = (end.x - (headLength * 0.75f) * cos(angle)).toFloat()
-        val shaftEndY = (end.y - (headLength * 0.75f) * sin(angle)).toFloat()
+            val rect = boardBounds ?: return
+            val move = uciMove ?: return
+            if (move.length < 4) return
 
-        canvas.drawLine(start.x, start.y, shaftEndX, shaftEndY, shaftPaint)
+            val start = squareToScreenCenter(move.substring(0, 2), rect, whiteAtBottom) ?: return
+            val end = squareToScreenCenter(move.substring(2, 4), rect, whiteAtBottom) ?: return
 
-        val leftWingX = (end.x - headLength * cos(angle) + (headWidth / 2f) * sin(angle)).toFloat()
-        val leftWingY = (end.y - headLength * sin(angle) - (headWidth / 2f) * cos(angle)).toFloat()
+            val squareSize = rect.width() / 8f
+            val strokeWidth = squareSize * 0.18f
+            val headLength = squareSize * 0.42f
+            val headWidth = squareSize * 0.38f
 
-        val rightWingX = (end.x - headLength * cos(angle) - (headWidth / 2f) * sin(angle)).toFloat()
-        val rightWingY = (end.y - headLength * sin(angle) + (headWidth / 2f) * cos(angle)).toFloat()
+            shaftPaint.strokeWidth = strokeWidth
 
-        arrowHeadPath.reset()
-        arrowHeadPath.moveTo(end.x, end.y)
-        arrowHeadPath.lineTo(leftWingX, leftWingY)
-        arrowHeadPath.lineTo(rightWingX, rightWingY)
-        arrowHeadPath.close()
+            val angle = atan2((end.y - start.y).toDouble(), (end.x - start.x).toDouble())
+            val shaftEndX = (end.x - (headLength * 0.75f) * cos(angle)).toFloat()
+            val shaftEndY = (end.y - (headLength * 0.75f) * sin(angle)).toFloat()
 
-        canvas.drawPath(arrowHeadPath, headPaint)
+            canvas.drawLine(start.x, start.y, shaftEndX, shaftEndY, shaftPaint)
+
+            val leftWingX = (end.x - headLength * cos(angle) + (headWidth / 2f) * sin(angle)).toFloat()
+            val leftWingY = (end.y - headLength * sin(angle) - (headWidth / 2f) * cos(angle)).toFloat()
+
+            val rightWingX = (end.x - headLength * cos(angle) - (headWidth / 2f) * sin(angle)).toFloat()
+            val rightWingY = (end.y - headLength * sin(angle) + (headWidth / 2f) * cos(angle)).toFloat()
+
+            arrowHeadPath.reset()
+            arrowHeadPath.moveTo(end.x, end.y)
+            arrowHeadPath.lineTo(leftWingX, leftWingY)
+            arrowHeadPath.lineTo(rightWingX, rightWingY)
+            arrowHeadPath.close()
+
+            canvas.drawPath(arrowHeadPath, headPaint)
+        } finally {
+            try {
+                holder.unlockCanvasAndPost(canvas)
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun squareToScreenCenter(square: String, rect: RectF, whiteBottom: Boolean): PointF? {
