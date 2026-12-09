@@ -41,8 +41,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 class CaptureService : Service() {
@@ -91,16 +89,12 @@ class CaptureService : Service() {
     private var stableKey: String? = null
     private var pendingKey: String? = null
     private var pendingCount = 0
-    private var lastWhiteCp: Int? = null
 
-    // overlay views & panel styling state
+    // overlay views
     private var arrowView: ArrowOverlayView? = null
-    private var panel: LinearLayout? = null
+    private var panel: View? = null
     private var statusView: TextView? = null
     private var frameView: View? = null
-    private var compactMode = false
-    private val panelAlphas = listOf(0xE6, 0xA6, 0x66) // ~90%, ~65%, ~40%
-    private var alphaIdx = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -111,8 +105,6 @@ class CaptureService : Service() {
         engine = StockfishEngine(this)
         secure = SecureCapture(this, cacheDir)
         whiteAtBottom = prefs.getBoolean("whiteBottom", true)
-        compactMode = prefs.getBoolean("compactMode", false)
-        alphaIdx = prefs.getInt("alphaIdx", 0).coerceIn(0, panelAlphas.lastIndex)
         prefs.getString("tpl", null)?.let { templates = Templates.parse(it) }
         prefs.getString("rect", null)?.let { s ->
             val p = s.split(",").mapNotNull { it.toIntOrNull() }
@@ -160,34 +152,10 @@ class CaptureService : Service() {
         }
     }
 
-    private fun colorForEvalDelta(prevWhiteCp: Int?, nextWhiteCp: Int?, blackToMove: Boolean): Int {
-        if (prevWhiteCp == null || nextWhiteCp == null) {
-            return Color.argb(215, 0, 210, 110)
-        }
-        val deltaForMover = if (blackToMove) prevWhiteCp - nextWhiteCp else nextWhiteCp - prevWhiteCp
-        return when {
-            deltaForMover >= 60 -> Color.argb(225, 0, 220, 115)   // strong gain / clear advantage
-            deltaForMover > -60 -> Color.argb(220, 245, 185, 35)  // roughly even / marginal change
-            else -> Color.argb(225, 235, 75, 65)                // sharp drop / defensive line
-        }
-    }
-
-    private fun applyArrowColor(color: Int) {
-        val av = arrowView ?: return
-        try {
-            val method = av.javaClass.methods.firstOrNull {
-                it.name in listOf("setArrowColor", "setColor", "updateColor") && it.parameterCount == 1
-            }
-            method?.invoke(av, color)
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun updateArrow(bestMove: String?, arrowColor: Int = Color.argb(215, 0, 210, 110)) {
+    private fun updateArrow(bestMove: String?) {
         val rect = boardRect
         val whiteBottom = whiteAtBottom
         handler.post {
-            applyArrowColor(arrowColor)
             arrowView?.updateMove(bestMove, rect, whiteBottom)
         }
     }
@@ -196,6 +164,16 @@ class CaptureService : Service() {
         handler.post {
             arrowView?.clearArrow()
         }
+    }
+
+    private fun triggerRefresh() {
+        lastDetect = 0L
+        lastLearnTry = 0L
+        failCount = 0
+        frameFresh = true
+        freshAfter = 0L
+        resetRequested = true
+        setStatus("Refreshing board & position…")
     }
 
     private fun startAsForeground() {
@@ -351,50 +329,37 @@ class CaptureService : Service() {
     }
 
     private fun resolveFrame(): Frame? {
-        val latch = CountDownLatch(1)
-        handler.post {
-            arrowView?.visibility = View.INVISIBLE
-            latch.countDown()
-        }
-        latch.await(150, TimeUnit.MILLISECONDS)
-
-        try {
-            val proj = takeProjectionFrame()
-            if (proj != null) {
-                if (!looksBlocked(proj)) {
-                    if (secureMode) {
-                        secureMode = false
-                        setStatus("Screen capture is working again.")
-                    }
-                    return Frame(proj, true)
+        val proj = takeProjectionFrame()
+        if (proj != null) {
+            if (!looksBlocked(proj)) {
+                if (secureMode) {
+                    secureMode = false
+                    setStatus("Screen capture is working again.")
                 }
-                proj.recycle()
-                if (secureMode && SystemClock.uptimeMillis() - lastSecureTry < SECURE_POLL_MS) {
-                    lastFrame?.let { return Frame(it, false) }
-                }
-                if (secure.mode == SecureCapture.Mode.UNKNOWN) {
-                    setStatus("This screen blocks capture. Checking root, then Shizuku, so I can read it anyway…")
-                }
-                val shot = secureShot()
-                if (shot != null) {
-                    secureMode = true
-                    return Frame(shot, true)
-                }
-                secureMode = false
-                blockedHint()
-                return null
+                return Frame(proj, true)
             }
-            if (secureMode) {
-                val shot = secureShot()
-                if (shot != null) return Frame(shot, true)
+            proj.recycle()
+            if (secureMode && SystemClock.uptimeMillis() - lastSecureTry < SECURE_POLL_MS) {
+                lastFrame?.let { return Frame(it, false) }
             }
-            lastFrame?.let { return Frame(it, false) }
+            if (secure.mode == SecureCapture.Mode.UNKNOWN) {
+                setStatus("This screen blocks capture. Checking root, then Shizuku, so I can read it anyway…")
+            }
+            val shot = secureShot()
+            if (shot != null) {
+                secureMode = true
+                return Frame(shot, true)
+            }
+            secureMode = false
+            blockedHint()
             return null
-        } finally {
-            handler.post {
-                arrowView?.visibility = View.VISIBLE
-            }
         }
+        if (secureMode) {
+            val shot = secureShot()
+            if (shot != null) return Frame(shot, true)
+        }
+        lastFrame?.let { return Frame(it, false) }
+        return null
     }
 
     /** Root or Shizuku screenshot of the display, throttled to one per SECURE_POLL_MS. */
@@ -434,7 +399,6 @@ class CaptureService : Service() {
             resetRequested = false
             observed = null; stablePos = null; stableKey = null
             pendingKey = null; pendingCount = 0
-            lastWhiteCp = null
             tracker.reset()
             reprocess = true
             clearArrow()
@@ -601,16 +565,7 @@ class CaptureService : Service() {
             setStatus("The engine didn't answer. The position may be misread; try the Turn button.")
             return
         }
-        val black = tracker.blackToMove
-        val nextWhiteCp = r.cp?.let { if (black) -it else it }
-            ?: r.mate?.let { m ->
-                val signedMate = if (black) -m else m
-                if (signedMate > 0) 9900 else -9900
-            }
-        val arrowColor = colorForEvalDelta(lastWhiteCp, nextWhiteCp, black)
-        if (nextWhiteCp != null) lastWhiteCp = nextWhiteCp
-
-        updateArrow(r.best, arrowColor)
+        updateArrow(r.best)
         setStatus(describe(r, pos))
     }
 
@@ -651,34 +606,6 @@ class CaptureService : Service() {
         handler.post { statusView?.text = text }
     }
 
-    private fun applyPanelAppearance() {
-        val root = panel ?: return
-        val alpha = panelAlphas[alphaIdx]
-        root.setBackgroundColor(Color.argb(alpha, 17, 17, 17))
-        statusView?.visibility = if (compactMode) View.GONE else View.VISIBLE
-        prefs.edit()
-            .putBoolean("compactMode", compactMode)
-            .putInt("alphaIdx", alphaIdx)
-            .apply()
-    }
-
-    private fun toggleCompactMode() {
-        compactMode = !compactMode
-        applyPanelAppearance()
-        if (!compactMode) {
-            setStatus("Compact mode off: showing full status text.")
-        }
-    }
-
-    private fun cyclePanelOpacity() {
-        alphaIdx = (alphaIdx + 1) % panelAlphas.size
-        applyPanelAppearance()
-        val pct = (panelAlphas[alphaIdx] * 100) / 255
-        if (!compactMode) {
-            setStatus("Overlay opacity: $pct%. Tap Alpha again to cycle.")
-        }
-    }
-
     private fun overlayParams(w: Int, h: Int): WindowManager.LayoutParams {
         val lp = WindowManager.LayoutParams(
             w, h,
@@ -717,6 +644,7 @@ class CaptureService : Service() {
         val pad = (8 * d).toInt()
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
+        root.setBackgroundColor(0xE6111111.toInt())
         root.setPadding(pad, pad, pad, pad)
 
         val status = TextView(this)
@@ -731,7 +659,7 @@ class CaptureService : Service() {
         fun addButton(label: String, action: () -> Unit) {
             val b = Button(this)
             b.text = label
-            b.textSize = 10.5f
+            b.textSize = 11f
             b.isAllCaps = false
             b.setPadding(2, 0, 2, 0)
             b.setOnClickListener { action() }
@@ -746,24 +674,24 @@ class CaptureService : Service() {
         }
         addButton("Turn") { turnFlipRequested = true }
         addButton("Elo") { cycleElo() }
-        addButton("Lite") { toggleCompactMode() }
-        addButton("Alpha") { cyclePanelOpacity() }
+        addButton("Refresh") { triggerRefresh() }
         addButton("Save") { saveRequested = true; setStatus("Saving a picture…") }
         addButton("Stop") { stopSelf() }
         root.addView(row)
 
-        val w = (screenW * 0.96f).toInt()
+        if (EngineSettings.elo(this) != null) {
+            setStatus("Stockfish strength: " + EngineSettings.label(EngineSettings.elo(this)))
+        }
+
+        val w = (screenW * 0.94f).toInt()
         val lp = overlayParams(w, WindowManager.LayoutParams.WRAP_CONTENT)
         lp.x = (screenW - w) / 2
         lp.y = (screenH - 250 * d).toInt()
         makeDraggable(root, lp)
         wm.addView(root, lp)
         panel = root
-        applyPanelAppearance()
 
-        if (EngineSettings.elo(this) != null) {
-            setStatus("Stockfish strength: " + EngineSettings.label(EngineSettings.elo(this)))
-        } else if (templates != null) {
+        if (templates != null) {
             setStatus("Piece set already learned. Open a game and play; the board is found automatically.")
         }
     }
