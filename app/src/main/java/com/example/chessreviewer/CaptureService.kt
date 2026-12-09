@@ -91,6 +91,7 @@ class CaptureService : Service() {
     private var pendingCount = 0
 
     // overlay views
+    private var arrowView: ArrowOverlayView? = null
     private var panel: View? = null
     private var statusView: TextView? = null
     private var frameView: View? = null
@@ -126,6 +127,7 @@ class CaptureService : Service() {
         }
         started = true
         setupCapture(code, data)
+        attachArrowOverlay()
         buildPanel()
         scope.launch {
             while (isActive) {
@@ -138,6 +140,30 @@ class CaptureService : Service() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    private fun attachArrowOverlay() {
+        if (arrowView != null) return
+        val av = ArrowOverlayView(this)
+        try {
+            wm.addView(av, ArrowOverlayView.createClickThroughParams())
+            arrowView = av
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun updateArrow(bestMove: String?) {
+        val rect = boardRect
+        val whiteBottom = whiteAtBottom
+        handler.post {
+            arrowView?.updateMove(bestMove, rect, whiteBottom)
+        }
+    }
+
+    private fun clearArrow() {
+        handler.post {
+            arrowView?.clearArrow()
+        }
     }
 
     private fun startAsForeground() {
@@ -219,8 +245,6 @@ class CaptureService : Service() {
 
     /** debug: write what the app sees to Pictures/ChessReviewer so the user can share it */
     private fun saveFrame(frame: Bitmap) {
-        // On a protected screen the captured frame is black; save the root view instead so the
-        // picture is actually useful.
         var src = frame
         var borrowed = false
         if (looksBlocked(src)) {
@@ -294,14 +318,6 @@ class CaptureService : Service() {
         }
     }
 
-    /**
-     * Picks the pixels to analyse.
-     *
-     * MediaProjection returns solid black for a window that sets FLAG_SECURE, so a black
-     * frame is thrown away and the same screen is re-read through root `screencap`, or through
-     * Shizuku when the phone is not rooted. If the screen becomes capturable again the normal
-     * path takes over on the next frame.
-     */
     private fun resolveFrame(): Frame? {
         val proj = takeProjectionFrame()
         if (proj != null) {
@@ -314,7 +330,6 @@ class CaptureService : Service() {
             }
             proj.recycle()
             if (secureMode && SystemClock.uptimeMillis() - lastSecureTry < SECURE_POLL_MS) {
-                // between root reads: keep showing the last readable frame instead of flickering
                 lastFrame?.let { return Frame(it, false) }
             }
             if (secure.mode == SecureCapture.Mode.UNKNOWN) {
@@ -376,6 +391,7 @@ class CaptureService : Service() {
             pendingKey = null; pendingCount = 0
             tracker.reset()
             reprocess = true
+            clearArrow()
         }
 
         val picked = resolveFrame() ?: return
@@ -429,7 +445,6 @@ class CaptureService : Service() {
             return
         }
 
-        // make sure we know where the board is (re-detects by itself if it moved)
         var rect = boardRect
         var px: IntArray? = null
         if (rect != null) px = cropBoard(frame, rect)
@@ -460,7 +475,6 @@ class CaptureService : Service() {
             val obs = Vision.readPosition(small, tpl, whiteAtBottom)
             val tNow = SystemClock.uptimeMillis()
             if ((obs == null || (Chess.placement(obs) != Chess.START && startLike(obs))) && tNow - lastLearnTry > 1500) {
-                // maybe a new piece set / board theme: if the start position is on screen, learn it automatically
                 lastLearnTry = tNow
                 val res = Vision.learn(small)
                 val learned = res.templates
@@ -474,7 +488,6 @@ class CaptureService : Service() {
                 }
             }
             if (obs != null && Chess.placement(obs) != Chess.START && startLike(obs)) {
-                // maybe we're playing the other colour now: if reading it flipped gives the start position, flip
                 val alt = Vision.readPosition(small, tpl, !whiteAtBottom)
                 if (alt != null && Chess.placement(alt) == Chess.START) {
                     whiteAtBottom = !whiteAtBottom
@@ -523,7 +536,6 @@ class CaptureService : Service() {
     private fun cycleElo() {
         eloIdx = (eloIdx + 1) % eloSteps.size
         val v = eloSteps[eloIdx]
-        // off the UI thread: setElo shares the engine's lock with a running analysis
         Thread { engine.setElo(v) }.start()
         setStatus("Stockfish strength: " + EngineSettings.label(v) + ". Tap Elo again to change it.")
         if (stablePos != null) runEngine()
@@ -532,15 +544,18 @@ class CaptureService : Service() {
     private fun runEngine() {
         val pos = stablePos ?: return
         if (!engine.available()) {
+            clearArrow()
             setStatus("Stockfish isn't inside this APK (libstockfish.so missing). Check the 'Download Stockfish' step of the build.")
             return
         }
         setStatus("Thinking…")
         val r = engine.analyze(tracker.fen(pos))
         if (r == null) {
+            clearArrow()
             setStatus("The engine didn't answer. The position may be misread; try the Turn button.")
             return
         }
+        updateArrow(r.best)
         setStatus(describe(r, pos))
     }
 
@@ -746,6 +761,7 @@ class CaptureService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
+        try { arrowView?.let { wm.removeView(it) } } catch (e: Exception) { }
         try { frameView?.let { wm.removeView(it) } } catch (e: Exception) { }
         try { panel?.let { wm.removeView(it) } } catch (e: Exception) { }
         try { vdisplay?.release() } catch (e: Exception) { }
